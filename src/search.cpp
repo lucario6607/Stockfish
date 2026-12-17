@@ -176,11 +176,13 @@ Search::Worker::Worker(SharedState&                   sharedState,
                        usize                          numaTotalThreads,
                        NumaReplicatedAccessToken      token) :
     // Unpack the SharedState struct into member variables
-    sharedHistory(sharedState.sharedHistories.at(token.get_numa_index())),
-    continuationHistory(sharedHistory.continuationHistory()),
+    sharedHistory(*sharedState.sharedHistories.at(token.get_numa_index()).groups.at(
+      numaThreadId / NodeHistories::GroupSize)),
+    continuationHistory(sharedState.sharedHistories.at(token.get_numa_index()).continuation->table),
     threadIdx(threadId),
-    numaThreadIdx(numaThreadId),
-    numaTotal(numaTotalThreads),
+    numaThreadIdx(numaThreadId % NodeHistories::GroupSize),
+    numaTotal(std::min(NodeHistories::GroupSize, numaTotalThreads - (numaThreadId - numaThreadIdx))),
+    clearContinuation(numaThreadId == 0),
     numaAccessToken(token),
     manager(std::move(sm)),
     options(sharedState.options),
@@ -750,7 +752,7 @@ void Search::Worker::clear() {
     sharedHistory.correctionHistory.clear_range(-5, numaThreadIdx, numaTotal);
     sharedHistory.pawnHistory.clear_range(-1292, numaThreadIdx, numaTotal);
 
-    if (numaThreadIdx == 0)
+    if (clearContinuation)
         for (bool inCheck : {false, true})
             for (StatsType c : {NoCaptures, Captures})
                 for (auto& to : continuationHistory[inCheck][c])

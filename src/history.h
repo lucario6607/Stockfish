@@ -27,6 +27,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <memory>
+#include <vector>
 #include <type_traits>  // IWYU pragma: keep
 
 #include "memory.h"
@@ -195,14 +197,11 @@ struct ContinuationHistoryBlock {
 struct SharedHistories {
     SharedHistories(usize threadCount) :
         correctionHistory(threadCount),
-        continuationHistoryBlock(make_unique_large_page<ContinuationHistoryBlock>()),
         pawnHistory(threadCount) {
         assert((threadCount & (threadCount - 1)) == 0 && threadCount != 0);
         sizeMinus1         = correctionHistory.get_size() - 1;
         pawnHistSizeMinus1 = pawnHistory.get_size() - 1;
     }
-
-    auto& continuationHistory() { return continuationHistoryBlock->table; }
 
     usize get_size() const { return sizeMinus1 + 1; }
 
@@ -237,12 +236,26 @@ struct SharedHistories {
     }
 
     UnifiedCorrectionHistory               correctionHistory;
-    LargePagePtr<ContinuationHistoryBlock> continuationHistoryBlock;
     PawnHistory                            pawnHistory;
 
 
    private:
     usize sizeMinus1, pawnHistSizeMinus1;
+};
+
+// Keep continuation history shared by the whole NUMA node. Partition
+// pawn and correction histories among consecutive pairs of local workers.
+struct NodeHistories {
+    static constexpr usize GroupSize = 2;
+    LargePagePtr<ContinuationHistoryBlock> continuation;
+    std::vector<std::unique_ptr<SharedHistories>> groups;
+
+    explicit NodeHistories(usize count) :
+        continuation(make_unique_large_page<ContinuationHistoryBlock>()) {
+        for (usize i = 0; i < count; i += GroupSize)
+            groups.emplace_back(
+              std::make_unique<SharedHistories>(std::min(GroupSize, count - i)));
+    }
 };
 
 }  // namespace Stockfish

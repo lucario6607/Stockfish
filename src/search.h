@@ -200,7 +200,7 @@ struct SharedState {
     SharedState(const OptionsMap&                                        optionsMap,
                 ThreadPool&                                              threadPool,
                 TranspositionTable&                                      transpositionTable,
-                std::map<NumaIndex, SharedHistories>&                    sharedHists,
+                std::map<NumaIndex, NodeHistories>&                      sharedHists,
                 const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& net) :
         options(optionsMap),
         threads(threadPool),
@@ -211,7 +211,7 @@ struct SharedState {
     const OptionsMap&                                        options;
     ThreadPool&                                              threads;
     TranspositionTable&                                      tt;
-    std::map<NumaIndex, SharedHistories>&                    sharedHistories;
+    std::map<NumaIndex, NodeHistories>&                      sharedHistories;
     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
 };
 
@@ -387,6 +387,7 @@ class Worker {
     PVMoves lastIterationIdxPV;
 
     usize                     threadIdx, numaThreadIdx, numaTotal;
+    bool                      clearContinuation;
     NumaReplicatedAccessToken numaAccessToken;
 
     // The main thread has a SearchManager, the others have a nullptr
