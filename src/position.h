@@ -34,7 +34,7 @@
 
 namespace Stockfish {
 
-struct SharedHistories;
+struct WorkerHistories;
 
 // StateInfo struct stores information needed to restore a Position object to
 // its previous state when we retract a move. Whenever a move is made on the
@@ -133,7 +133,7 @@ class Position {
     // Doing and undoing moves
     void do_move(Move m);
     void
-    do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHistories* worker = nullptr);
+    do_move(Move m, bool givesCheck, Dirties& dirties, const WorkerHistories* worker = nullptr);
     void undo_move(Move m);
     void do_null_move();
     void undo_null_move();

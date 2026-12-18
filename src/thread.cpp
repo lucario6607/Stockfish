@@ -72,7 +72,7 @@ Thread::Thread(Search::SharedState&                   sharedState,
         // here, but that's minor.
         this->numaAccessToken = binder();
         this->worker          = make_unique_large_page<Search::Worker>(
-          sharedState, std::move(sm), n, idxInNuma, totalNuma, this->numaAccessToken);
+          sharedState, std::move(sm), n, idxInNuma, this->numaAccessToken);
     });
 
     wait_for_search_finished();
@@ -151,8 +151,6 @@ Search::SearchManager* ThreadPool::main_manager() { return main_thread()->worker
 u64 ThreadPool::nodes_searched() const { return accumulate(&Search::Worker::nodes); }
 u64 ThreadPool::tb_hits() const { return accumulate(&Search::Worker::tbHits); }
 
-static usize next_power_of_two(u64 count) { return count > 1 ? 2ULL << msb(count - 1) : 1; }
-
 // Creates/destroys threads to match the requested number.
 // Created and launched threads will immediately go to sleep in idle_loop.
 // Upon resizing, threads are recreated to allow for binding if necessary.
@@ -206,9 +204,8 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
         for (auto pair : counts)
         {
             NumaIndex numaIndex = pair.first;
-            u64       count     = pair.second;
             auto      f         = [&]() {
-                sharedState.sharedHistories.try_emplace(numaIndex, next_power_of_two(count));
+                sharedState.sharedHistories.try_emplace(numaIndex);
             };
             if (doBindThreads)
                 numaConfig.execute_on_numa_node(numaIndex, f);

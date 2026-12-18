@@ -94,11 +94,11 @@ const std::array<int, MAX_MOVES> reductions = [] {
 
 int correction_value(const Worker& w, const Position& pos, const Stack* const ss) {
     const auto  m      = (ss - 1)->currentMove;
-    const auto& shared = w.sharedHistory;
-    const int   pcv    = shared.pawn_correction_entry(pos).pawn[bool(pos.pieces(QUEEN))];
-    const int   micv   = shared.minor_piece_correction_entry(pos).minor;
-    const int   wnpcv  = shared.nonpawn_correction_entry<WHITE>(pos).nonPawnWhite;
-    const int   bnpcv  = shared.nonpawn_correction_entry<BLACK>(pos).nonPawnBlack;
+    const auto& local = w.workerHistory;
+    const int   pcv    = local.pawn_correction_entry(pos)[bool(pos.pieces(QUEEN))];
+    const int   micv   = local.minor_piece_correction_entry(pos);
+    const int   wnpcv  = local.nonpawn_correction_entry<WHITE>(pos);
+    const int   bnpcv  = local.nonpawn_correction_entry<BLACK>(pos);
     const int   cntcv =
       m.is_ok()
           ? 8335 * (*(ss - 2)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
@@ -122,12 +122,12 @@ void update_correction_history(const Position& pos,
     const Move m = (ss - 1)->currentMove;
 
     constexpr int nonPawnWeight = 179;
-    auto&         shared        = workerThread.sharedHistory;
+    auto&         local         = workerThread.workerHistory;
 
-    shared.pawn_correction_entry(pos).pawn[bool(pos.pieces(QUEEN))] << bonus;
-    shared.minor_piece_correction_entry(pos).minor << bonus * 144 / 128;
-    shared.nonpawn_correction_entry<WHITE>(pos).nonPawnWhite << bonus * nonPawnWeight / 128;
-    shared.nonpawn_correction_entry<BLACK>(pos).nonPawnBlack << bonus * nonPawnWeight / 128;
+    local.pawn_correction_entry(pos)[bool(pos.pieces(QUEEN))] << bonus;
+    local.minor_piece_correction_entry(pos) << bonus * 144 / 128;
+    local.nonpawn_correction_entry<WHITE>(pos) << bonus * nonPawnWeight / 128;
+    local.nonpawn_correction_entry<BLACK>(pos) << bonus * nonPawnWeight / 128;
 
     if (m.is_ok())
     {
@@ -173,14 +173,11 @@ Search::Worker::Worker(SharedState&                   sharedState,
                        std::unique_ptr<SearchManager> sm,
                        usize                          threadId,
                        usize                          numaThreadId,
-                       usize                          numaTotalThreads,
                        NumaReplicatedAccessToken      token) :
     // Unpack the SharedState struct into member variables
-    sharedHistory(sharedState.sharedHistories.at(token.get_numa_index())),
-    continuationHistory(sharedHistory.continuationHistory()),
+    continuationHistory(sharedState.sharedHistories.at(token.get_numa_index()).continuation->table),
     threadIdx(threadId),
-    numaThreadIdx(numaThreadId),
-    numaTotal(numaTotalThreads),
+    clearContinuation(numaThreadId == 0),
     numaAccessToken(token),
     manager(std::move(sm)),
     options(sharedState.options),
@@ -718,7 +715,7 @@ void Search::Worker::do_move(
     ++nodes;
 
     Dirties& dirties = accumulatorStack.push(pos);
-    pos.do_move(move, givesCheck, dirties, &sharedHistory);
+    pos.do_move(move, givesCheck, dirties, &workerHistory);
 
     ss.currentMove                   = move;
     ss.continuationHistory           = &continuationHistory[ss.inCheck][capture][pc][to];
@@ -745,12 +742,19 @@ void Search::Worker::clear() {
     mainHistory.fill(-5);
     captureHistory.fill(-731);
 
-    // Each thread clears its part of the dynamically-sized shared histories.
-    // The constant-size continuation history is initialized by thread 0 of each NUMA node.
-    sharedHistory.correctionHistory.clear_range(-5, numaThreadIdx, numaTotal);
-    sharedHistory.pawnHistory.clear_range(-1292, numaThreadIdx, numaTotal);
+    for (auto& pair : workerHistory.pawnCorrection)
+        for (auto& entry : pair)
+            entry = -5;
+    for (auto& entry : workerHistory.minorCorrection)
+        entry = -5;
+    for (auto& table : workerHistory.nonPawnCorrection)
+        for (auto& entry : table)
+            entry = -5;
+    for (auto& entry : workerHistory.pawnHistory)
+        entry.fill(-1292);
 
-    if (numaThreadIdx == 0)
+    // One worker per NUMA node initializes the shared continuation table.
+    if (clearContinuation)
         for (bool inCheck : {false, true})
             for (StatsType c : {NoCaptures, Captures})
                 for (auto& to : continuationHistory[inCheck][c])
@@ -1043,7 +1047,7 @@ Value Search::Worker::search(
         mainHistory[~us][(ss - 1)->currentMove.raw()] << evalDiff * 10;
         if (!ttHit && type_of(pos.piece_on(prevSq)) != PAWN
             && (ss - 1)->currentMove.type_of() != PROMOTION)
-            sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << evalDiff * 14;
+            workerHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << evalDiff * 14;
     }
 
 
@@ -1184,7 +1188,7 @@ moves_loop:  // When in check, search starts here
 
 
     MovePicker mp(pos, ttData.move, depth, &mainHistory, &lowPlyHistory, &captureHistory, contHist,
-                  &sharedHistory, ss->ply);
+                  &workerHistory, ss->ply);
 
     value = bestValue;
 
@@ -1270,7 +1274,7 @@ moves_loop:  // When in check, search starts here
             {
                 int history = (961 * (*contHist[0])[movedPiece][move.to_sq()]
                                + 923 * (*contHist[1])[movedPiece][move.to_sq()]
-                               + 1012 * sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()])
+                               + 1012 * workerHistory.pawn_entry(pos)[movedPiece][move.to_sq()])
                             / 1024;
 
                 // Continuation history based pruning
@@ -1672,7 +1676,7 @@ moves_loop:  // When in check, search starts here
         mainHistory[~us][(ss - 1)->currentMove.raw()] << scaledBonus * 212 / 32768;
 
         if (type_of(pos.piece_on(prevSq)) != PAWN && (ss - 1)->currentMove.type_of() != PROMOTION)
-            sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << scaledBonus * 329 / 8192;
+            workerHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << scaledBonus * 329 / 8192;
     }
 
     // Bonus for the prior capture that caused the fail low
@@ -1841,7 +1845,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     // to search the moves. We presently use two stages of move generator in
     // quiescence search: captures, or evasions only when in check.
     MovePicker mp(pos, ttData.move, DEPTH_QS, &mainHistory, &lowPlyHistory, &captureHistory,
-                  contHist, &sharedHistory, ss->ply);
+                  contHist, &workerHistory, ss->ply);
 
     // Step 5. Loop through all legal moves until no moves remain
     // or a beta cutoff occurs.
@@ -2114,7 +2118,7 @@ void update_quiet_histories(
 
     update_continuation_histories(ss, pos.moved_piece(move), move.to_sq(), bonus * 795 / 1024);
 
-    workerThread.sharedHistory.pawn_entry(pos)[pos.moved_piece(move)][move.to_sq()]
+    workerThread.workerHistory.pawn_entry(pos)[pos.moved_piece(move)][move.to_sq()]
       << bonus * (bonus > -5 ? 1056 : 423) / 1024;
 }
 }

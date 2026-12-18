@@ -88,38 +88,6 @@ using Stats = MultiArray<StatsEntry<T, D>, Sizes...>;
 template<typename T, int D, usize... Sizes>
 using AtomicStats = MultiArray<StatsEntry<T, D, true>, Sizes...>;
 
-// DynStats is a dynamically sized array of Stats, used for thread-shared histories
-// which should scale with the total number of threads. The SizeMultiplier gives
-// the per-thread allocation count of T.
-template<typename T, int SizeMultiplier>
-struct DynStats {
-    explicit DynStats(usize s) :
-        size(s * SizeMultiplier),
-        data(make_unique_large_page<T[]>(size)) {}
-    // Sets all values in the range to 0
-    void clear_range(int value, usize threadIdx, usize numaTotal) {
-        usize start = u64(threadIdx) * size / numaTotal;
-        assert(start < size);
-        usize end = threadIdx + 1 == numaTotal ? size : u64(threadIdx + 1) * size / numaTotal;
-
-        while (start < end)
-            data[start++].fill(value);
-    }
-    usize get_size() const { return size; }
-    T&    operator[](usize index) {
-        assert(index < size);
-        return data[index];
-    }
-    const T& operator[](usize index) const {
-        assert(index < size);
-        return data[index];
-    }
-
-   private:
-    usize             size;
-    LargePagePtr<T[]> data;
-};
-
 // ButterflyHistory records how often quiet moves have been successful or unsuccessful
 // during the current search, and is used for reduction and move ordering decisions.
 // It uses 2 tables (one for each color) indexed by the move's from and to squares,
@@ -151,30 +119,13 @@ using PieceToHistory = AtomicStats<i16, 30000, PIECE_NB, SQUARE_NB>;
 using ContinuationHistory = MultiArray<PieceToHistory, PIECE_NB, SQUARE_NB>;
 
 // PawnHistory is addressed by the pawn structure and a move's [piece][to]
-using PawnHistory = DynStats<AtomicStats<i16, 8192, PIECE_NB, SQUARE_NB>, PAWN_HISTORY_BASE_SIZE>;
+using PawnHistory = Stats<i16, 8192, PAWN_HISTORY_BASE_SIZE, PIECE_NB, SQUARE_NB>;
 
 // Correction histories record differences between the static evaluation of
 // positions and their search score. It is used to improve the static evaluation
 // used by some search heuristics.
 // see https://www.chessprogramming.org/Static_Evaluation_Correction_History
-template<typename T, int D>
-struct CorrectionBundle {
-    StatsEntry<T, D, true> pawn[2];  // Indexed by queen exists
-    StatsEntry<T, D, true> minor;
-    StatsEntry<T, D, true> nonPawnWhite;
-    StatsEntry<T, D, true> nonPawnBlack;
-
-    void fill(T val) {
-        pawn[0]      = val;
-        pawn[1]      = val;
-        minor        = val;
-        nonPawnWhite = val;
-        nonPawnBlack = val;
-    }
-};
-
-using UnifiedCorrectionHistory =
-  DynStats<CorrectionBundle<i16, CORRECTION_HISTORY_LIMIT>, CORRHIST_BASE_SIZE>;
+using CorrectionEntry = StatsEntry<i16, CORRECTION_HISTORY_LIMIT>;
 
 // PieceToCorrectionHistory is addressed by a move's [piece][to]
 using PieceToCorrectionHistory = Stats<i16, CORRECTION_HISTORY_LIMIT, PIECE_NB, SQUARE_NB>;
@@ -188,23 +139,15 @@ struct ContinuationHistoryBlock {
     ContinuationHistory table[2][2];
 };
 
-// Set of histories shared between groups of threads. To avoid excessive
-// cross-node data transfer, histories are shared only between threads
-// on a given NUMA node. The passed size must be a power of two to make
-// the indexing more efficient.
-struct SharedHistories {
-    SharedHistories(usize threadCount) :
-        correctionHistory(threadCount),
-        continuationHistoryBlock(make_unique_large_page<ContinuationHistoryBlock>()),
-        pawnHistory(threadCount) {
-        assert((threadCount & (threadCount - 1)) == 0 && threadCount != 0);
-        sizeMinus1         = correctionHistory.get_size() - 1;
-        pawnHistSizeMinus1 = pawnHistory.get_size() - 1;
-    }
+// Only continuation history is shared within a NUMA node.
+struct NodeHistories {
+    LargePagePtr<ContinuationHistoryBlock> continuation = make_unique_large_page<ContinuationHistoryBlock>();
+};
 
-    auto& continuationHistory() { return continuationHistoryBlock->table; }
-
-    usize get_size() const { return sizeMinus1 + 1; }
+// Worker-owned, fixed-size tables. These entries never cross worker boundaries.
+struct WorkerHistories {
+    static constexpr usize sizeMinus1         = CORRHIST_BASE_SIZE - 1;
+    static constexpr usize pawnHistSizeMinus1 = PAWN_HISTORY_BASE_SIZE - 1;
 
     auto& pawn_entry(const Position& pos) {
         return pawnHistory[pos.pawn_key() >> 1 & pawnHistSizeMinus1];
@@ -214,35 +157,32 @@ struct SharedHistories {
     }
 
     auto& pawn_correction_entry(const Position& pos) {
-        return correctionHistory[pos.pawn_key() & sizeMinus1];
+        return pawnCorrection[pos.pawn_key() & sizeMinus1];
     }
     const auto& pawn_correction_entry(const Position& pos) const {
-        return correctionHistory[pos.pawn_key() & sizeMinus1];
+        return pawnCorrection[pos.pawn_key() & sizeMinus1];
     }
 
     auto& minor_piece_correction_entry(const Position& pos) {
-        return correctionHistory[pos.minor_piece_key() & sizeMinus1];
+        return minorCorrection[pos.minor_piece_key() & sizeMinus1];
     }
     const auto& minor_piece_correction_entry(const Position& pos) const {
-        return correctionHistory[pos.minor_piece_key() & sizeMinus1];
+        return minorCorrection[pos.minor_piece_key() & sizeMinus1];
     }
 
     template<Color c>
     auto& nonpawn_correction_entry(const Position& pos) {
-        return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
+        return nonPawnCorrection[c][pos.non_pawn_key(c) & sizeMinus1];
     }
     template<Color c>
     const auto& nonpawn_correction_entry(const Position& pos) const {
-        return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
+        return nonPawnCorrection[c][pos.non_pawn_key(c) & sizeMinus1];
     }
 
-    UnifiedCorrectionHistory               correctionHistory;
-    LargePagePtr<ContinuationHistoryBlock> continuationHistoryBlock;
-    PawnHistory                            pawnHistory;
-
-
-   private:
-    usize sizeMinus1, pawnHistSizeMinus1;
+    alignas(64) CorrectionEntry pawnCorrection[CORRHIST_BASE_SIZE][2];
+    alignas(64) CorrectionEntry minorCorrection[CORRHIST_BASE_SIZE];
+    alignas(64) CorrectionEntry nonPawnCorrection[COLOR_NB][CORRHIST_BASE_SIZE];
+    alignas(64) PawnHistory     pawnHistory;
 };
 
 }  // namespace Stockfish

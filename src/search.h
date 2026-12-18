@@ -200,7 +200,7 @@ struct SharedState {
     SharedState(const OptionsMap&                                        optionsMap,
                 ThreadPool&                                              threadPool,
                 TranspositionTable&                                      transpositionTable,
-                std::map<NumaIndex, SharedHistories>&                    sharedHists,
+                std::map<NumaIndex, NodeHistories>&                      sharedHists,
                 const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& net) :
         options(optionsMap),
         threads(threadPool),
@@ -211,7 +211,7 @@ struct SharedState {
     const OptionsMap&                                        options;
     ThreadPool&                                              threads;
     TranspositionTable&                                      tt;
-    std::map<NumaIndex, SharedHistories>&                    sharedHistories;
+    std::map<NumaIndex, NodeHistories>&                      sharedHistories;
     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
 };
 
@@ -318,7 +318,7 @@ class SearchManager {
 class Worker {
    public:
     Worker(
-      SharedState&, std::unique_ptr<SearchManager>, usize, usize, usize, NumaReplicatedAccessToken);
+      SharedState&, std::unique_ptr<SearchManager>, usize, usize, NumaReplicatedAccessToken);
 
     // Reset histories, usually before a new game.
     void clear();
@@ -339,7 +339,7 @@ class Worker {
     ContinuationCorrectionHistory continuationCorrectionHistory;
 
     TTMoveHistory    ttMoveHistory;
-    SharedHistories& sharedHistory;
+    WorkerHistories workerHistory;
     ContinuationHistory (&continuationHistory)[2][2];
 
    private:
@@ -386,7 +386,8 @@ class Worker {
 
     PVMoves lastIterationIdxPV;
 
-    usize                     threadIdx, numaThreadIdx, numaTotal;
+    usize                     threadIdx;
+    bool                      clearContinuation;
     NumaReplicatedAccessToken numaAccessToken;
 
     // The main thread has a SearchManager, the others have a nullptr

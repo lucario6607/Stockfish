@@ -874,7 +874,7 @@ bool Position::gives_check(Move m) const {
 // to a StateInfo object. The move is assumed to be legal.
 // If a pointer to the shared histories is passed, their entries for the
 // new position will be prefetched.
-void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHistories* history) {
+void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const WorkerHistories* history) {
 
     assert(m.is_ok());
 
