@@ -122,6 +122,8 @@ class Position {
     void     update_slider_blockers(Color c) const;
     Bitboard xattacks_by(PieceType pt, Color c, Bitboard occupied) const;
     Bitboard threats_by(PieceType pt) const;
+    Bitboard cached_threats() const;
+    bool     is_threatened(Square s) const;
 
     // Properties of moves
     bool  legal(Move m) const;
@@ -300,6 +302,24 @@ inline Bitboard Position::threats_by(PieceType pt) const {
     if (!st->threats[ALL_PIECES])
         compute_threats();
     return st->threats[pt];
+}
+
+inline Bitboard Position::cached_threats() const { return st->threats[ALL_PIECES]; }
+
+inline bool Position::is_threatened(Square s) const {
+    if (Bitboard t = st->threats[ALL_PIECES])
+        return bool(t & s);
+
+    const Color them = ~sideToMove;
+    if ((Attacks::attacks_bb(PAWN, s, sideToMove) & pieces(them, PAWN))
+        | (Attacks::attacks_bb(KNIGHT, s) & pieces(them, KNIGHT))
+        | (Attacks::attacks_bb(KING, s) & pieces(them, KING)))
+        return true;
+
+    const auto [bishopAttacks, rookAttacks] =
+      Attacks::both_attacks_bb(s, pieces() ^ pieces(sideToMove, KING));
+    return bool((rookAttacks & pieces(them, ROOK, QUEEN))
+                | (bishopAttacks & pieces(them, BISHOP, QUEEN)));
 }
 
 inline Bitboard Position::checkers() const { return st->checkersBB; }

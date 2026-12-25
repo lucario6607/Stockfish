@@ -122,9 +122,20 @@ struct DynStats {
 
 // ButterflyHistory records how often quiet moves have been successful or unsuccessful
 // during the current search, and is used for reduction and move ordering decisions.
-// It uses 2 tables (one for each color) indexed by the move's from and to squares,
-// see https://www.chessprogramming.org/Butterfly_Boards
-using ButterflyHistory = Stats<i16, 7183, COLOR_NB, UINT_16_HISTORY_SIZE>;
+// It is indexed by [color][from_to][from_attacked][to_attacked], subdividing by
+// whether the origin and destination squares are attacked by the opponent.
+using ButterflyHistoryEntry = StatsEntry<i16, 7183>;
+using ButterflyHistory      = MultiArray<ButterflyHistoryEntry, COLOR_NB, 4096, 2, 2>;
+
+template<typename History>
+auto& butterfly_entry(History& history, const Position& pos, Move m) {
+    const Square from = m.from_sq();
+    const Square to   = m.to_sq();
+    if (Bitboard threats = pos.cached_threats())
+        return history[pos.side_to_move()][m.raw() & 4095][bool(threats & from)][bool(threats & to)];
+    return history[pos.side_to_move()][m.raw() & 4095][pos.is_threatened(from)]
+                  [pos.is_threatened(to)];
+}
 
 // LowPlyHistory is addressed by ply and move's from and to squares, used
 // to improve move ordering near the root

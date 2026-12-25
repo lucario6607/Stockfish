@@ -472,8 +472,9 @@ ExtMove* MovePicker::generate_and_score() {
 
     const MoveList<Type> ml(pos);  // move generation
 
-    [[maybe_unused]] const Bitboard threats =
-      Type == CAPTURES && ml.size() ? pos.threats_by(ALL_PIECES) : 0;
+    const Bitboard threats = Type == QUIETS ? pos.cached_threats()
+                           : ml.size()      ? pos.threats_by(ALL_PIECES)
+                                            : 0;
 
     const auto* mainHist = Type != CAPTURES ? &(*mainHistory)[us] : nullptr;
     const auto* pawnHist = Type == QUIETS ? &sharedHistory->pawn_entry(pos) : nullptr;
@@ -506,7 +507,7 @@ ExtMove* MovePicker::generate_and_score() {
             // Use a local accumulator to eliminate redundant stores to m.value
 
             // histories
-            int value = 2 * (*mainHist)[m.raw()];
+            int value = 2 * (*mainHist)[m.raw() & 4095][bool(threats & from)][bool(threats & to)];
             value += 2 * (*pawnHist)[pc][to];
             value += (*ch0)[pc][to];
             value += (*ch1)[pc][to];
@@ -534,7 +535,9 @@ ExtMove* MovePicker::generate_and_score() {
             if (pos.capture_stage(m))
                 m.value = PieceValue[capturedPiece] + (1 << 28);
             else
-                m.value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
+                m.value =
+                  (*mainHist)[m.raw() & 4095][bool(threats & from)][bool(threats & to)]
+                  + (*ch0)[pc][to];
         }
     }
     return it;
